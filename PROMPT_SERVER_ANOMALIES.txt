@@ -1,0 +1,247 @@
+PROMPT POUR CRÉER LE SERVEUR PYTHON AVEC GESTION D'ANOMALIES
+================================================================
+
+Créer un script Python "raspberry_receiver_with_alerts.py" pour Raspberry Pi qui :
+
+FONCTIONNALITÉS PRINCIPALES :
+-----------------------------
+1. Réception UDP sur port 3333 (IP: 0.0.0.0)
+2. Parsing JSON des paquets reçus de l'ESP32-C6
+3. Sauvegarde dans 2 fichiers CSV distincts :
+   - sensor_data_YYYYMMDD_HHMMSS.csv (toutes les données)
+   - anomalies_YYYYMMDD_HHMMSS.csv (uniquement les paquets avec alert=true)
+4. Détection début/fin d'alerte avec état persistant
+5. Envoi SMS via Twilio lors de la première détection d'alerte
+6. Anti-spam SMS (cooldown de 60 secondes minimum entre SMS)
+7. Affichage console coloré avec emphase sur les alertes
+8. Statistiques en temps réel
+
+FORMAT JSON REÇU :
+------------------
+Paquet normal:
+{
+  "bpm": 75.0,
+  "signal": 2048,
+  "acc_x": 0.12,
+  "acc_y": -0.23,
+  "acc_z": 0.98,
+  "alert": false
+}
+
+Paquet avec alerte:
+{
+  "bpm": 165.3,
+  "signal": 2048,
+  "acc_x": 0.12,
+  "acc_y": -0.23,
+  "acc_z": 0.98,
+  "alert": true
+}
+
+STRUCTURE CSV NORMAL (sensor_data_*.csv) :
+-------------------------------------------
+timestamp,bpm,signal,acc_x,acc_y,acc_z,alert
+2026-01-15T14:30:22.123456,75.0,2048,0.12,-0.23,0.98,false
+2026-01-15T14:30:22.223456,165.3,2048,0.12,-0.23,0.98,true
+
+STRUCTURE CSV ANOMALIES (anomalies_*.csv) :
+--------------------------------------------
+timestamp,bpm,signal,acc_x,acc_y,acc_z,acc_magnitude,anomaly_type,severity
+2026-01-15T14:30:22.323456,165.3,2048,0.12,-0.23,0.98,1.02,TACHYCARDIE_CRITIQUE,CRITICAL
+2026-01-15T14:30:24.891234,32.1,1890,3.45,2.11,1.23,4.32,"BRADYCARDIE_CRITIQUE, CHUTE",CRITICAL
+
+CLASSIFICATION DES ANOMALIES :
+------------------------------
+Type d'anomalie basé sur :
+- BPM < 35 : BRADYCARDIE_CRITIQUE (severity: CRITICAL)
+- BPM < 45 : BRADYCARDIE (severity: WARNING)
+- BPM > 150 : TACHYCARDIE_CRITIQUE (severity: CRITICAL)
+- BPM > 120 : TACHYCARDIE (severity: WARNING)
+- acc_magnitude > 2.5g : CHUTE (severity: CRITICAL)
+
+Calcul magnitude : sqrt(acc_x² + acc_y² + acc_z²)
+
+GESTION D'ÉTAT ALERTE :
+-----------------------
+Variables globales :
+- alert_active : bool (False par défaut)
+- alert_start_time : timestamp ou None
+- alert_packet_count : int (compteur paquets pendant alerte)
+
+Logique :
+1. Si alert=true ET alert_active=False :
+   → DÉBUT D'ALERTE
+   → Afficher "🚨 NOUVELLE ALERTE DÉMARRÉE 🚨"
+   → Envoyer SMS (si cooldown OK)
+   → Marquer alert_active=True
+   → Enregistrer alert_start_time
+
+2. Si alert=true ET alert_active=True :
+   → ALERTE EN COURS
+   → Incrémenter alert_packet_count
+   → Ne PAS renvoyer SMS
+
+3. Si alert=false ET alert_active=True :
+   → FIN D'ALERTE
+   → Afficher "✅ ALERTE TERMINÉE (durée: Xs, N paquets)"
+   → Marquer alert_active=False
+   → Reset alert_packet_count
+
+ENVOI SMS TWILIO :
+------------------
+Configuration (à mettre en variables d'environnement ou constantes) :
+TWILIO_ACCOUNT_SID = "votre_account_sid_ici"
+TWILIO_AUTH_TOKEN = "votre_auth_token_ici"
+TWILIO_PHONE = "+33xxxxxxxxx"  # Numéro Twilio source
+EMERGENCY_PHONE = "+33659826430"  # Destinataire (OBLIGATOIRE)
+
+Format message SMS :
+"""
+🚨 ALERTE SANTE
+Type: {anomaly_type}
+BPM: {bpm:.1f}
+Acceleration: {acc_magnitude:.2f}g
+Heure: {timestamp}
+"""
+
+Anti-spam :
+- Variable globale last_sms_time (timestamp dernier SMS)
+- SMS_COOLDOWN = 60 secondes
+- Vérifier : (now - last_sms_time) < SMS_COOLDOWN → ignorer SMS
+
+Gestion erreurs :
+- try/except autour de twilio_client.messages.create()
+- Logger erreurs sans crash
+
+AFFICHAGE CONSOLE :
+-------------------
+Paquet normal :
+[14:30:22] Paquet #1234 de 192.168.1.42
+  ❤️  BPM:  75.1 | Signal:  2048
+  📊 ACC: X=+0.120g Y=-0.230g Z=+0.980g 🧍
+
+Paquet avec alerte :
+======================================================================
+🚨 ALERTE DÉTECTÉE - Paquet #1235 🚨
+======================================================================
+[14:30:22] Source: 192.168.1.42
+  ⚠️  BPM: 165.3 | Signal: 2048 | Type: TACHYCARDIE_CRITIQUE
+  📊 ACC: X=+0.120g Y=-0.230g Z=+0.980g | Magnitude: 1.02g
+======================================================================
+
+Début d'alerte :
+======================================================================
+🚨 NOUVELLE ALERTE DÉMARRÉE 🚨
+======================================================================
+📱 Envoi SMS à +33659826430...
+✓ SMS envoyé (SID: SM1234567890abcdef)
+
+Fin d'alerte :
+======================================================================
+✅ ALERTE TERMINÉE
+Durée: 3.2s | Paquets reçus: 32
+======================================================================
+
+STATISTIQUES :
+--------------
+Afficher toutes les 10 secondes (ou à la demande) :
+📊 Statistiques:
+  • Durée: 120s
+  • Paquets reçus: 1234
+  • Paquets avec alerte: 32
+  • Erreurs: 0
+  • Taux: 10.28 pkt/s
+  • Fichier normal: sensor_data/sensor_data_20260115_143022.csv
+  • Fichier anomalies: sensor_data/anomalies_20260115_143022.csv
+  • Alertes actives: 0
+  • Total SMS envoyés: 1
+
+GESTION ERREURS :
+-----------------
+1. JSON invalide :
+   - Incrémenter stats['packets_error']
+   - Logger données brutes reçues
+   - Continuer réception
+
+2. Timeout socket (5s) :
+   - Si silence > 10s : afficher "⚠️ Aucune donnée depuis Xs..."
+   - Continuer réception
+
+3. Erreur écriture CSV :
+   - Logger erreur
+   - Continuer réception (ne pas crash)
+
+4. Erreur Twilio :
+   - Logger erreur
+   - Continuer réception
+   - Ne pas bloquer sur échec SMS
+
+ORGANISATION CODE :
+-------------------
+Fonctions requises :
+- ensure_csv_folder() : Créer dossier "sensor_data/"
+- get_csv_filename(prefix) : Génère nom avec timestamp
+- detect_anomaly_type(bpm, acc_magnitude) : Retourne type + severity
+- handle_alert_state(is_alert, data) : Gère transitions d'état
+- send_emergency_sms(anomaly_type, bpm, acc_magnitude) : Envoi SMS Twilio
+- save_to_csv_normal(data, csv_writer, csv_file) : Sauvegarde données normales
+- save_to_csv_anomaly(data, csv_writer, csv_file) : Sauvegarde anomalies
+- display_data(data, addr, packet_num, is_alert) : Affichage console
+- print_stats() : Affiche statistiques
+- signal_handler(sig, frame) : Arrêt propre (Ctrl+C)
+
+DÉPENDANCES PYTHON :
+--------------------
+pip install twilio
+
+Imports :
+import socket
+import json
+import time
+import csv
+from datetime import datetime
+import os
+import signal
+import sys
+from twilio.rest import Client
+import math
+
+EXIGENCES SPÉCIALES :
+---------------------
+1. Flush immédiat des fichiers CSV après chaque écriture (csv_file.flush())
+2. Socket timeout de 5 secondes (sock.settimeout(5.0))
+3. Gestion propre de Ctrl+C (signal.signal(signal.SIGINT, signal_handler))
+4. Création automatique du dossier "sensor_data/" si inexistant
+5. Noms de fichiers avec timestamp : sensor_data_YYYYMMDD_HHMMSS.csv
+6. Tous les paquets dans CSV normal, seuls les alertes dans CSV anomalies
+7. OBLIGATOIRE : Tester avec alert=false et alert=true pour vérifier logique
+
+TESTS À EFFECTUER :
+-------------------
+1. Lancer script : python3 raspberry_receiver_with_alerts.py
+2. Vérifier création dossier sensor_data/
+3. Vérifier création 2 fichiers CSV
+4. Envoyer paquets UDP normaux (alert=false) → CSV normal seulement
+5. Envoyer paquets UDP avec alerte (alert=true) → Les 2 CSV
+6. Vérifier SMS envoyé (si Twilio configuré)
+7. Vérifier cooldown SMS (pas de spam)
+8. Vérifier transitions d'état (début/fin alerte)
+9. Tester Ctrl+C → affichage stats + fermeture propre
+
+CONFIGURATION TWILIO (OPTIONNEL POUR TESTS) :
+----------------------------------------------
+Si pas de compte Twilio, remplacer send_emergency_sms() par :
+def send_emergency_sms(anomaly_type, bpm, acc_magnitude):
+    print(f"📱 [SIMULATION] SMS à {EMERGENCY_PHONE}:")
+    print(f"   Type: {anomaly_type}, BPM: {bpm:.1f}, Acc: {acc_magnitude:.2f}g")
+
+CONTRAINTES IMPORTANTES :
+-------------------------
+- Ne PAS utiliser Flask/SocketIO (UDP simple uniquement)
+- Code compatible Python 3.7+
+- Gérer les interruptions proprement (pas de perte de données)
+- Logs clairs et informatifs
+- Performance : Doit gérer 10 paquets/seconde sans lag
+- Mémoire : Flush CSV immédiat (pas de buffer excessif)
+
+Le script doit être autonome, robuste et prêt à tourner 24/7 sur Raspberry Pi.

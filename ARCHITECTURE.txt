@@ -1,0 +1,188 @@
+```
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                         ESP32-C6 MULTI-SENSOR SYSTEM                        │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+                            ARCHITECTURE MATÉRIELLE
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                                                                             │
+│   ┌────────────┐              ┌──────────────────────────────┐             │
+│   │  BMA400    │──I2C0────────┤  GPIO 4 (SDA)                │             │
+│   │ Accel 3-ax │  100kHz      │  GPIO 5 (SCL)                │             │
+│   │ @0x15      │              │                              │             │
+│   └────────────┘              │                              │             │
+│                               │                              │             │
+│   ┌────────────┐              │      ESP32-C6                │             │
+│   │ MAX86150   │──I2C1────────┤  GPIO 6 (SDA)                │             │
+│   │ PPG + ECG  │  400kHz      │  GPIO 7 (SCL)                │             │
+│   │ @0x5E      │              │                              │             │
+│   └────────────┘              │  WiFi 2.4GHz ────────────────┼─────────┐   │
+│                               └──────────────────────────────┘         │   │
+│                                                                        │   │
+└────────────────────────────────────────────────────────────────────────┼───┘
+                                                                         │
+                                    UDP Port 3333                       │
+                                    1 Hz (1 packet/sec)                 │
+                                                                         │
+┌────────────────────────────────────────────────────────────────────────┼───┐
+│                            RASPBERRY PI                                │   │
+│                                                                        │   │
+│   ┌────────────────────────────────────────────────────────────────┐  │   │
+│   │  raspberry_receiver.py                                         │  │   │
+│   │  ┌──────────────────────────────────────────────────────────┐  │  │   │
+│   │  │  UDP Socket 0.0.0.0:3333                                 │◄─┼──┘   │
+│   │  │  • Écoute paquets JSON                                   │  │      │
+│   │  │  • Parse données                                         │  │      │
+│   │  │  • Affichage console                                     │  │      │
+│   │  │  • (opt) Sauvegarde CSV/DB                              │  │      │
+│   │  └──────────────────────────────────────────────────────────┘  │      │
+│   └────────────────────────────────────────────────────────────────┘      │
+│                                                                            │
+└────────────────────────────────────────────────────────────────────────────┘
+
+
+                        ARCHITECTURE LOGICIELLE ESP32
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                              FREERTOS TASKS                                 │
+│                                                                             │
+│  ┌────────────────────────┐  ┌────────────────────────┐                    │
+│  │ task_accelerometer     │  │ task_heart_sensor      │                    │
+│  │ Priority: 5            │  │ Priority: 5            │                    │
+│  │ Stack: 2KB             │  │ Stack: 3KB             │                    │
+│  ├────────────────────────┤  ├────────────────────────┤                    │
+│  │ • Loop @ 100Hz         │  │ • Read FIFO            │                    │
+│  │ • Read BMA400          │  │ • Process BPM algo     │                    │
+│  │ • Update globals:      │  │ • Update globals:      │                    │
+│  │   - g_acc_x/y/z        │  │   - g_bpm              │                    │
+│  │                        │  │   - g_ir / g_ecg       │                    │
+│  │ vTaskDelay(10ms)       │  │   - g_finger_detected  │                    │
+│  │                        │  │ vTaskDelay(10ms)       │                    │
+│  └────────────┬───────────┘  └──────────┬─────────────┘                    │
+│               │                         │                                  │
+│               └─────────────┬───────────┘                                  │
+│                             │ Shared Variables (volatile)                  │
+│                             ▼                                              │
+│               ┌──────────────────────────────┐                             │
+│               │  task_network_sender         │                             │
+│               │  Priority: 3                 │                             │
+│               │  Stack: 4KB                  │                             │
+│               ├──────────────────────────────┤                             │
+│               │ • Wait WiFi connected        │                             │
+│               │ • Loop @ 1Hz                 │                             │
+│               │ • Read all globals           │                             │
+│               │ • Format JSON payload        │                             │
+│               │ • sendto() UDP               │                             │
+│               │ • Log to console             │                             │
+│               │ vTaskDelayUntil(1000ms)      │                             │
+│               └──────────────────────────────┘                             │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+                            FLUX DE DONNÉES
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                                                                             │
+│  BMA400 ──100Hz──► g_acc_x,y,z (float)                                     │
+│                         │                                                   │
+│  MAX86150 ──~200Hz──► g_bpm, g_ir, g_ecg (float, int32)                    │
+│                         │                                                   │
+│                         ▼                                                   │
+│                  Aggregation @ 1Hz                                          │
+│                         │                                                   │
+│                         ▼                                                   │
+│   {"bpm":72.5, "ir":98432, "ecg":12345, "x":0.01, "y":-0.03, "z":1.00}    │
+│                         │                                                   │
+│                         ▼                                                   │
+│                    UDP Packet (200 bytes)                                   │
+│                         │                                                   │
+│                         ▼                                                   │
+│                  WiFi 2.4GHz (WPA2)                                         │
+│                         │                                                   │
+│                         ▼                                                   │
+│                  Raspberry Pi :3333                                         │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+                        DÉTAILS ALGORITHME BPM
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                                                                             │
+│  1. Lecture valeur IR brute (19 bits)                                      │
+│     │                                                                       │
+│     ▼                                                                       │
+│  2. Filtre DC (EMA α=0.05) → ir_avg_dc                                     │
+│     │                                                                       │
+│     ▼                                                                       │
+│  3. Signal AC = IR_raw - DC                                                │
+│     │                                                                       │
+│     ▼                                                                       │
+│  4. Tracking du pic AC (max sur 1.5s)                                      │
+│     │                                                                       │
+│     ▼                                                                       │
+│  5. Seuil dynamique = 50% du pic (min 300)                                 │
+│     │                                                                       │
+│     ▼                                                                       │
+│  6. Détection battement si:                                                │
+│     • AC > seuil                                                            │
+│     • Délai > 500ms (évite double détection)                               │
+│     │                                                                       │
+│     ▼                                                                       │
+│  7. Calcul intervalle R-R (temps entre battements)                         │
+│     │                                                                       │
+│     ▼                                                                       │
+│  8. Buffer de 8 intervalles (moyenne glissante)                            │
+│     │                                                                       │
+│     ▼                                                                       │
+│  9. Calcul BPM = 60,000,000 / intervalle_moyen (µs)                        │
+│     │                                                                       │
+│     ▼                                                                       │
+│  10. Lissage EMA (α=0.12) → BPM final                                      │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+                    SÉQUENCE DE DÉMARRAGE
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                                                                             │
+│  app_main()                                                                 │
+│    │                                                                        │
+│    ├─► 1. network_init()                                                   │
+│    │     • Init NVS flash                                                  │
+│    │     • Init netif + event loop                                         │
+│    │     • Config WiFi STA                                                 │
+│    │     • Start WiFi                                                      │
+│    │                                                                        │
+│    ├─► 2. bma400_i2c_init() + bma400_init_sensor()                        │
+│    │     • Config I2C0 @ 100kHz                                            │
+│    │     • Verify chip ID (0x90)                                           │
+│    │     • Set mode Normal, range ±2G                                      │
+│    │                                                                        │
+│    ├─► 3. heart_sensor_init()                                              │
+│    │     • Config I2C1 @ 400kHz                                            │
+│    │     • Reset MAX86150                                                  │
+│    │     • Config FIFO + PPG + ECG                                         │
+│    │     • Start acquisition                                               │
+│    │                                                                        │
+│    ├─► 4. xTaskCreate(...)  x3                                             │
+│    │     • Launch accelerometer task                                       │
+│    │     • Launch heart sensor task                                        │
+│    │     • Launch network sender task                                      │
+│    │                                                                        │
+│    └─► 5. Infinite loop (main task idle)                                   │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+
+
+                    PERFORMANCES & RESSOURCES
+┌─────────────────────────────────────────────────────────────────────────────┐
+│                                                                             │
+│  RAM Usage:              ~15 KB (heap)                                      │
+│  Flash Usage:            ~800 KB (code + libs)                              │
+│  CPU Usage:              ~30% (dual-core @ 160MHz)                          │
+│  WiFi Power:             ~120 mA (TX), ~80 mA (RX)                          │
+│  I2C Speed:              100 kHz (ACC), 400 kHz (Heart)                     │
+│  Network Throughput:     ~200 bytes/s (1 packet/s)                          │
+│  Latency (sensor→RPI):   ~20-50 ms (WiFi latency)                           │
+│                                                                             │
+└─────────────────────────────────────────────────────────────────────────────┘
+```
