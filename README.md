@@ -1,3 +1,113 @@
+# Projet par Alexandre Lavallée
+# SLIMANI Ryan
+# MOUJANE Choukry
+## SafeWatch — ESP32-C6 (capteurs + détection d'anomalies + UDP)
+
+SafeWatch est un firmware ESP-IDF pour ESP32-C6 qui combine:
+- un capteur cardiaque PPG (signal analogique lu via ADC) avec calcul BPM + **SQI** (qualité de signal),
+- un accéléromètre **BMA400** (I2C) pour la détection de mouvements/chutes,
+- une logique de détection d'anomalies (chute, convulsion, difficulté à se relever, BPM anormal),
+- un envoi **UDP JSON** en temps réel vers un serveur (Raspberry Pi).
+
+---
+## 1) Organisation du code
+
+- Orchestration FreeRTOS + envoi réseau: [main/main.c](main/main.c)
+- Accéléromètre BMA400: [main/bma400_driver.c](main/bma400_driver.c) / [main/bma400_driver.h](main/bma400_driver.h)
+- Capteur cardiaque + SQI: [main/heart_sensor.c](main/heart_sensor.c) / [main/heart_sensor.h](main/heart_sensor.h)
+- Détection d'anomalies + sévérité: [main/anomaly_detector.c](main/anomaly_detector.c) / [main/anomaly_detector.h](main/anomaly_detector.h)
+- WiFi + UDP + JSON: [main/network_manager.c](main/network_manager.c) / [main/network_manager.h](main/network_manager.h)
+
+---
+## 2) Exécution (tâches)
+
+Dans [main/main.c](main/main.c), le firmware crée 3 tâches principales:
+
+- `task_accelerometer()` (~100 Hz): lit `acc_x/acc_y/acc_z`
+- `task_heart_sensor()` (selon disponibilité capteur): met à jour `bpm`, `signal`, `finger_detected` + SQI
+- `task_network_sender()` (10 Hz):
+  - met à jour l'état de stabilisation BPM (`anomaly_update_bpm_state()`),
+  - détecte les anomalies (`anomaly_detect_combined()`),
+## 3) Détection d'anomalies (résumé)
+
+Les types, seuils et la sévérité sont définis dans [main/anomaly_detector.h](main/anomaly_detector.h).
+
+### Types
+- Cardiaque:
+  - `ANOMALY_BPM_LOW`
+  - `ANOMALY_BPM_CRITICAL_LOW`
+- Mouvement:
+  - `ANOMALY_FALL_DETECTED`
+  - post-chute (fenêtre `POST_FALL_MONITOR_MS`):
+### Sévérité
+- `SEVERITY_NONE`
+- `SEVERITY_MODERATE`
+- `SEVERITY_CRITICAL`
+
+Le serveur reçoit directement le couple `(anomaly_type, anomaly_severity)`.
+---
+
+## 4) Envoi UDP (JSON)
+
+La fonction d'envoi est `network_send_data(...)` dans [main/network_manager.c](main/network_manager.c).
+### Exemple de payload
+```json
+{
+  "bpm": 78.5,
+  "signal": 3820,
+  "acc_x": 0.030,
+  "acc_y": -0.010,
+  "acc_z": 0.990,
+  "alert": false,
+  "anomaly_type": "NONE",
+  "anomaly_severity": "NONE",
+  "signal_valid": true,
+  "bpm_valid": true,
+  "signal_quality": 0.98,
+  "sqi_state": "TRACKING"
+}
+```
+
+### Champs importants
+- `alert`: bool, indique qu'une alerte est active
+- `anomaly_type`: nom court côté serveur (ex: `FALL_DETECTED`, `CONVULSION`)
+- `anomaly_severity`: `NONE` / `MODERATE` / `CRITICAL`
+- `signal_valid`, `bpm_valid`, `signal_quality`, `sqi_state`: qualité de mesure (SQI)
+
+---
+
+## 5) Configuration réseau
+
+La config est dans [main/network_manager.h](main/network_manager.h):
+
+```c
+#define WIFI_SSID      "..."
+#define WIFI_PASS      "..."
+#define RASPBERRY_IP   "10.80.192.212"
+#define UDP_PORT       3333
+```
+
+---
+
+## 6) Build / Flash / Monitor
+
+### Via VS Code (ESP-IDF)
+- Build
+- Flash
+- Monitor
+
+### Via CLI (ESP-IDF installé/configuré)
+```bash
+idf.py build
+idf.py -p COMx flash monitor
+```
+
+---
+
+## 7) Notes
+
+- Le dépôt contient le **firmware ESP32**. Le serveur UDP de réception est côté Raspberry Pi.
+- UDP = temps réel: si un paquet est perdu, le suivant arrive 100 ms après.
 # Système Multi-Capteurs ESP32-C6
 
 ## 📋 Description
