@@ -113,8 +113,8 @@ idf.py -p COMx flash monitor
 ## 📋 Description
 
 Système embarqué combinant deux capteurs:
-- **BMA400**: Accéléromètre 3 axes (I2C0)
-- **MAX86150**: Capteur cardiaque PPG + ECG (I2C1)
+- **BMA400**: Accéléromètre 3 axes (I2C)
+- **MAX30102**: Ccapteur cardiaque PPG (Analogique)
 
 Les données sont envoyées en temps réel via WiFi/UDP vers une Raspberry Pi.
 
@@ -123,7 +123,7 @@ Les données sont envoyées en temps réel via WiFi/UDP vers une Raspberry Pi.
 ### Matériel
 - ESP32-C6
 - BMA400 (pins SDA=4, SCL=5)
-- MAX86150 (pins SDA=6, SCL=7)
+- MAX30102 (pins GPIO3)
 - Raspberry Pi (récepteur UDP)
 
 ### Logiciel
@@ -160,7 +160,7 @@ main/
 ```c
 #define WIFI_SSID      "VotreSSID"
 #define WIFI_PASS      "VotreMotDePasse"
-#define RASPBERRY_IP   "192.168.1.100"
+#define RASPBERRY_IP   "IP_Raspberry"
 #define UDP_PORT       3333
 ```
 
